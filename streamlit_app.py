@@ -16,7 +16,7 @@ def client_gemini():
     return genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
 
 
-MODELE = st.secrets.get("MODEL_NAME", "gemini-flash-latest")
+MODELE = st.secrets.get("MODEL_NAME", "gemini-3.8-flash")
 INSTRUCTIONS = st.secrets.get("SYSTEM_PROMPT", "Tu es LexPen-AI.")
 
 if "messages" not in st.session_state:
@@ -53,11 +53,12 @@ if question:
                         yield morceau.text
 
             reponse = st.write_stream(flux())
-        except Exception:
+        except Exception as erreur:
             reponse = (
                 "Désolée, LexPen-AI est momentanément indisponible. "
                 "En cas de danger, appelez le 17 ou le 112. Réessayez dans quelques minutes."
             )
             st.markdown(reponse)
+            st.caption(f"Détail technique (temporaire) : modèle {MODELE} – {type(erreur).__name__} : {erreur}")
 
     st.session_state.messages.append({"role": "assistant", "content": reponse})
