@@ -5,10 +5,25 @@ from google.genai import types
 st.set_page_config(page_title="LexPen-AI", page_icon="⚖️")
 st.title("⚖️ LexPen-AI")
 st.caption(
-    "Assistant d'orientation pénale pour victimes, témoins, lanceurs d'alerte "
-    "et étudiants en droit. Je suis une IA, je peux me tromper. "
-    "N'indiquez ni nom, ni adresse, ni numéro de compte. En cas de danger : 17 ou 112."
+    "Assistant d'orientation pénale créé par **Kadiatou Poudiougou**, juriste "
+    "(Master 2 Droit répressif économique, Université de Bordeaux)."
 )
+st.info(
+    "**Avertissement** – Je suis une intelligence artificielle, je peux faire des erreurs. "
+    "Je donne de l'information juridique générale et je vous oriente ; je ne remplace "
+    "ni la police, ni la justice, ni un avocat. **En cas de danger, appelez le 17 ou le 112.** "
+    "N'indiquez ni nom, ni adresse, ni numéro de compte. Réponses fondées sur le droit français."
+)
+with st.expander("À propos de LexPen-AI"):
+    st.markdown(
+        "**Conception** : Kadiatou Poudiougou, juriste, diplômée du Master 2 Droit répressif "
+        "économique de l'Université de Bordeaux, autrice de « Sans piston ».\n\n"
+        "**Mission** : aider les victimes, témoins, lanceurs d'alerte et étudiants en droit "
+        "à comprendre les infractions pénales et à trouver la bonne démarche.\n\n"
+        "**Technologie** : modèle d'IA Google Gemini. "
+        "**Hébergement** : Streamlit Community Cloud.\n\n"
+        "LexPen-AI fournit une information générale et ne constitue pas une consultation juridique."
+    )
 
 
 @st.cache_resource
@@ -17,6 +32,8 @@ def client_gemini():
 
 
 MODELE = st.secrets.get("MODEL_NAME", "gemini-3.8-flash")
+SECOURS = "gemini-3.5-flash-lite"
+MODELES = [MODELE] if MODELE == SECOURS else [MODELE, SECOURS]
 INSTRUCTIONS = st.secrets.get("SYSTEM_PROMPT", "Tu es LexPen-AI.")
 
 if "messages" not in st.session_state:
@@ -41,24 +58,28 @@ if question:
         for m in st.session_state.messages
     ]
 
-    with st.chat_message("assistant"):
-        try:
-            def flux():
-                for morceau in client_gemini().models.generate_content_stream(
-                    model=MODELE,
-                    contents=contenus,
-                    config=types.GenerateContentConfig(system_instruction=INSTRUCTIONS),
-                ):
-                    if morceau.text:
-                        yield morceau.text
+    def flux(modele):
+        for morceau in client_gemini().models.generate_content_stream(
+            model=modele,
+            contents=contenus,
+            config=types.GenerateContentConfig(system_instruction=INSTRUCTIONS),
+        ):
+            if morceau.text:
+                yield morceau.text
 
-            reponse = st.write_stream(flux())
-        except Exception as erreur:
+    with st.chat_message("assistant"):
+        reponse = None
+        for modele in MODELES:
+            try:
+                reponse = st.write_stream(flux(modele))
+                break
+            except Exception:
+                continue
+        if not reponse:
             reponse = (
                 "Désolée, LexPen-AI est momentanément indisponible. "
                 "En cas de danger, appelez le 17 ou le 112. Réessayez dans quelques minutes."
             )
             st.markdown(reponse)
-            st.caption(f"Détail technique (temporaire) : modèle {MODELE} – {type(erreur).__name__} : {erreur}")
 
     st.session_state.messages.append({"role": "assistant", "content": reponse})
