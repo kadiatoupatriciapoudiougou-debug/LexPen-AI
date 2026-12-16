@@ -30,26 +30,53 @@ with st.expander("À propos de LexPen-AI"):
 
 @st.cache_resource
 def client_gemini():
-    return genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
+    # Un modèle qui ne répond pas est abandonné au bout de 40 secondes.
+    return genai.Client(
+        api_key=st.secrets["GEMINI_API_KEY"],
+        http_options=types.HttpOptions(timeout=40_000),
+    )
 
 
 MODELE = st.secrets.get("MODEL_NAME", "gemini-3.5-flash-lite")
 # Si un modèle est saturé, LexPen-AI passe au suivant, puis refait un tour.
 MODELES = list(dict.fromkeys(
-    [MODELE, "gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.1-flash-lite"]
+    [MODELE, "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.5-flash"]
 ))
 ESSAIS = [(m, 1 if i else 0) for i, m in enumerate(MODELES)] + [(m, 4) for m in MODELES]
+DUREE_MAX = 90  # secondes, au-delà on ne lance plus de nouvel essai
 MAX_MESSAGES = 12  # nombre de messages récents envoyés à l'IA
 INSTRUCTIONS = st.secrets.get("SYSTEM_PROMPT", "Tu es LexPen-AI.")
 
+SUITE = (
+    "Ta réponse a été coupée par un incident technique. Reprends exactement là où elle "
+    "s'arrête, sans rien répéter, sans introduction et sans signaler la coupure."
+)
+
 if "messages" not in st.session_state:
     st.session_state.messages = []
+    st.session_state.occupe = False
+
+
+def envoyer():
+    st.session_state.question = st.session_state.saisie
+    st.session_state.occupe = True
+
+
+def message(role, texte):
+    return types.Content(role=role, parts=[types.Part(text=texte)])
 
 for m in st.session_state.messages:
     with st.chat_message(m["role"]):
         st.markdown(m["content"])
 
-question = st.chat_input("Décrivez votre situation ou posez votre question…")
+# La saisie est bloquée pendant la réponse : un nouvel envoi l'interromprait.
+st.chat_input(
+    "Décrivez votre situation ou posez votre question…",
+    key="saisie",
+    disabled=st.session_state.occupe,
+    on_submit=envoyer,
+)
+question = st.session_state.pop("question", None)
 
 if question:
     st.session_state.messages.append({"role": "user", "content": question})
@@ -61,54 +88,62 @@ if question:
     while utiles and utiles[0]["role"] != "user":
         utiles.pop(0)
     contenus = [
-        types.Content(
-            role="model" if m["role"] == "assistant" else "user",
-            parts=[types.Part(text=m["content"])],
-        )
+        message("model" if m["role"] == "assistant" else "user", m["content"])
         for m in utiles
     ]
 
     with st.chat_message("assistant"):
         zone = st.empty()
-        reponse, partielle, codes = "", "", []
-        for modele, pause in ESSAIS:
-            if pause:
-                zone.markdown("_Un instant, je reprends ma réponse…_")
-                time.sleep(pause)
-            texte = ""
-            try:
-                for morceau in client_gemini().models.generate_content_stream(
-                    model=modele,
-                    contents=contenus,
-                    config=types.GenerateContentConfig(system_instruction=INSTRUCTIONS),
-                ):
-                    if morceau.text:
-                        texte += morceau.text
-                        zone.markdown(texte + " ▌")
-                if texte:
-                    reponse = texte
+        texte, codes, complet = "", [], False
+        debut = time.monotonic()
+        try:
+            zone.markdown("_Je prépare ma réponse…_")
+            for modele, pause in ESSAIS:
+                if time.monotonic() - debut > DUREE_MAX:
                     break
-                codes.append("réponse vide")
-            except Exception as erreur:
-                codes.append(str(getattr(erreur, "code", None) or type(erreur).__name__))
-                # Visible uniquement par vous, dans « Manage app ».
-                print(f"[LexPen-AI] {modele} : {type(erreur).__name__} : {erreur}", flush=True)
-            if len(texte) > len(partielle):
-                partielle = texte
+                if pause:
+                    zone.markdown(texte + "\n\n_Un instant, je continue ma réponse…_")
+                    time.sleep(pause)
+                # Si une partie est déjà écrite, on demande la suite au lieu de recommencer.
+                demande = contenus
+                if texte:
+                    demande = contenus + [message("model", texte), message("user", SUITE)]
+                avant = texte
+                try:
+                    for morceau in client_gemini().models.generate_content_stream(
+                        model=modele,
+                        contents=demande,
+                        config=types.GenerateContentConfig(system_instruction=INSTRUCTIONS),
+                    ):
+                        if morceau.text:
+                            texte += morceau.text
+                            zone.markdown(texte + " ▌")
+                    if texte != avant:
+                        complet = True
+                        break
+                    codes.append("réponse vide")
+                except Exception as erreur:
+                    codes.append(str(getattr(erreur, "code", None) or type(erreur).__name__))
+                    # Visible uniquement par vous, dans « Manage app ».
+                    print(f"[LexPen-AI] {modele} : {type(erreur).__name__} : {erreur}", flush=True)
+                    # On repart de la dernière ligne entière, pour une reprise propre.
+                    nouveau = texte[len(avant):]
+                    texte = avant + nouveau[: nouveau.rfind("\n") + 1]
 
-        echec = not reponse
-        if echec:
-            avis = (
-                "LexPen-AI est momentanément indisponible. "
-                "**En cas de danger, appelez le 17 ou le 112.** "
-                f"Réessayez dans quelques minutes. (code : {', '.join(dict.fromkeys(codes))})"
+            if not complet:
+                avis = (
+                    "LexPen-AI est momentanément indisponible. "
+                    "**En cas de danger, appelez le 17 ou le 112.** "
+                    f"Réessayez dans quelques minutes. (code : {', '.join(dict.fromkeys(codes))})"
+                )
+                if texte:
+                    texte += f"\n\n---\n\n**Réponse interrompue, donc incomplète.** {avis}"
+                else:
+                    texte = f"Désolée, {avis}"
+            zone.markdown(texte)
+            st.session_state.messages.append(
+                {"role": "assistant", "content": texte, "erreur": not complet}
             )
-            if partielle:
-                reponse = f"{partielle}\n\n---\n\n**Réponse interrompue, donc incomplète.** {avis}"
-            else:
-                reponse = f"Désolée, {avis}"
-        zone.markdown(reponse)
-
-    st.session_state.messages.append(
-        {"role": "assistant", "content": reponse, "erreur": echec}
-    )
+        finally:
+            st.session_state.occupe = False
+    st.rerun()
