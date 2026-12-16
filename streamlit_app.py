@@ -33,12 +33,12 @@ def client_gemini():
     return genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
 
 
-MODELE = st.secrets.get("MODEL_NAME", "gemini-3.8-flash")
-LEGER, STANDARD = "gemini-3.5-flash-lite", "gemini-3.8-flash"
-# Le secours est toujours un modèle différent du principal.
-SECOURS = STANDARD if MODELE == LEGER else LEGER
-# Ordre des essais : modèle principal, secours, puis une seconde tentative de chacun.
-ESSAIS = [(MODELE, 0), (SECOURS, 1), (MODELE, 3), (SECOURS, 5)]
+MODELE = st.secrets.get("MODEL_NAME", "gemini-3.5-flash-lite")
+# Si un modèle est saturé, LexPen-AI passe au suivant, puis refait un tour.
+MODELES = list(dict.fromkeys(
+    [MODELE, "gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.1-flash-lite"]
+))
+ESSAIS = [(m, 1 if i else 0) for i, m in enumerate(MODELES)] + [(m, 4) for m in MODELES]
 MAX_MESSAGES = 12  # nombre de messages récents envoyés à l'IA
 INSTRUCTIONS = st.secrets.get("SYSTEM_PROMPT", "Tu es LexPen-AI.")
 
@@ -70,7 +70,7 @@ if question:
 
     with st.chat_message("assistant"):
         zone = st.empty()
-        reponse, partielle, code = "", "", "inconnu"
+        reponse, partielle, codes = "", "", []
         for modele, pause in ESSAIS:
             if pause:
                 zone.markdown("_Un instant, je reprends ma réponse…_")
@@ -88,9 +88,9 @@ if question:
                 if texte:
                     reponse = texte
                     break
-                code = "réponse vide"
+                codes.append("réponse vide")
             except Exception as erreur:
-                code = str(getattr(erreur, "code", None) or type(erreur).__name__)
+                codes.append(str(getattr(erreur, "code", None) or type(erreur).__name__))
                 # Visible uniquement par vous, dans « Manage app ».
                 print(f"[LexPen-AI] {modele} : {type(erreur).__name__} : {erreur}", flush=True)
             if len(texte) > len(partielle):
@@ -101,7 +101,7 @@ if question:
             avis = (
                 "LexPen-AI est momentanément indisponible. "
                 "**En cas de danger, appelez le 17 ou le 112.** "
-                f"Réessayez dans quelques minutes. (code : {code})"
+                f"Réessayez dans quelques minutes. (code : {', '.join(dict.fromkeys(codes))})"
             )
             if partielle:
                 reponse = f"{partielle}\n\n---\n\n**Réponse interrompue, donc incomplète.** {avis}"
