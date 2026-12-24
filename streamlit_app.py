@@ -12,7 +12,7 @@ st.info(
     "**Avertissement** – Je suis une intelligence artificielle, je peux faire des erreurs. "
     "Je donne de l'information juridique générale et je vous oriente ; je ne remplace "
     "ni la police, ni la justice, ni un avocat. **En cas de danger, appelez le 17 ou le 112.** "
-    "N'indiquez ni nom, ni adresse, ni numéro de compte. Réponses fondées sur le droit du pays choisi (France ou Mali). "
+    "N'indiquez ni nom, ni adresse, ni numéro de compte. Réponses fondées sur le droit du pays choisi (à vérifier auprès des sources officielles). "
     "Vous pouvez joindre un document, une photo, un message vocal ou une courte vidéo : "
     "masquez d'abord les informations personnelles (nom, adresse, IBAN, pièce d'identité) "
     "et évitez de prononcer votre nom ou votre adresse."
@@ -28,18 +28,33 @@ with st.expander("À propos de LexPen-AI"):
         "LexPen-AI fournit une information générale et ne constitue pas une consultation juridique."
     )
 
-pays = st.radio("Droit applicable", ["🇫🇷 France", "🇲🇱 Mali"], horizontal=True)
+PAYS = [
+    "🇫🇷 France", "🇲🇱 Mali", "🇸🇳 Sénégal", "🇨🇮 Côte d'Ivoire", "🇨🇲 Cameroun",
+    "🇧🇫 Burkina Faso", "🇬🇳 Guinée", "🇳🇪 Niger", "🇹🇬 Togo", "🇧🇯 Bénin",
+    "🇨🇬 Congo (Brazzaville)", "🇨🇩 Congo (RDC)", "🇬🇦 Gabon",
+    "🇲🇦 Maroc", "🇩🇿 Algérie", "🇹🇳 Tunisie",
+    "🇧🇪 Belgique", "🇨🇭 Suisse", "🇱🇺 Luxembourg", "🇨🇦 Canada",
+    "🌍 Autre pays (précisez-le dans votre message)",
+]
+pays = st.selectbox("Dans quel pays les faits se sont-ils produits (droit applicable) ?", PAYS)
+EN_FRANCE = "France" in pays
 EN_MALI = "Mali" in pays
+NOM_PAYS = pays.split(" ", 1)[1]
 
 if EN_MALI:
     st.markdown(
-        "🚨 **Urgence ?** [📞 Police 17](tel:17) · [🚒 Pompiers 18](tel:18) · "
-        "[🏥 SAMU 15](tel:15) · [📞 Ligne verte violences faites aux femmes 80 333 (à vérifier)](tel:80333)"
+        "🚨 **Urgence ?** [📞 Police 101](tel:101) · [🚒 Pompiers 122](tel:122) · "
+        "[Garde Nationale 145](tel:145) · [📞 Ligne verte violences faites aux femmes 80 333 (à vérifier)](tel:80333)"
     )
-else:
+elif EN_FRANCE:
     st.markdown(
         "🚨 **Urgence ?** [📞 17](tel:17) · [📞 112](tel:112) · "
         "[📞 3919 violences conjugales](tel:3919) · [📞 119 enfance en danger](tel:119)"
+    )
+else:
+    st.markdown(
+        "🚨 **Urgence ?** Les numéros d'urgence varient selon les pays : demandez-les à LexPen-AI "
+        "et vérifiez-les. [📞 112](tel:112) est souvent redirigé vers les secours locaux depuis un mobile."
     )
 
 # Limites pour les fichiers joints
@@ -84,14 +99,25 @@ BASE_INSTRUCTIONS = st.secrets.get("SYSTEM_PROMPT", "Tu es LexPen-AI.")
 MALI_INSTRUCTIONS = st.secrets.get(
     "MALI_PROMPT", "Pour cette conversation, le droit applicable est le droit malien."
 )
-if EN_MALI:
+AUTRE_INSTRUCTIONS = st.secrets.get(
+    "AUTRE_PAYS_PROMPT",
+    "Pour cette conversation, le droit applicable est celui du pays indiqué. "
+    "Ne cite un article ou une peine que si tu en es certain.",
+)
+if EN_FRANCE:
+    INSTRUCTIONS = BASE_INSTRUCTIONS + "\n\nDROIT APPLICABLE POUR CETTE CONVERSATION : FRANCE"
+elif EN_MALI:
     INSTRUCTIONS = (
         BASE_INSTRUCTIONS
         + "\n\nDROIT APPLICABLE POUR CETTE CONVERSATION : MALI\n"
         + MALI_INSTRUCTIONS
     )
 else:
-    INSTRUCTIONS = BASE_INSTRUCTIONS + "\n\nDROIT APPLICABLE POUR CETTE CONVERSATION : FRANCE"
+    INSTRUCTIONS = (
+        BASE_INSTRUCTIONS
+        + f"\n\nDROIT APPLICABLE POUR CETTE CONVERSATION : {NOM_PAYS}\n"
+        + AUTRE_INSTRUCTIONS
+    )
 
 FICHE_CONSIGNE = """
 Rédige maintenant une FICHE DE SIGNALEMENT à partir de la conversation ci-dessous, que la personne pourra lire au téléphone ou remettre à un service compétent. Structure :
