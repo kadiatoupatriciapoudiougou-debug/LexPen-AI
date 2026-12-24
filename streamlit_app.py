@@ -84,7 +84,11 @@ TYPES_MIME = {
     "webm": "video/webm",
     "mpeg": "video/mpeg",
     "mpg": "video/mpg",
-}
+TYPES_GENERES = [
+    "pdf", "png", "jpg", "jpeg", "webp", "txt",
+    "mp3", "wav", "m4a", "aac", "ogg", "flac",
+    "mp4", "mov", "webm", "mpeg", "mpg",
+]}
 
 
 @st.cache_resource
