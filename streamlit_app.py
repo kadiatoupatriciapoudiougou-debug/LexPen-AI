@@ -1,3 +1,6 @@
+import io
+import re
+
 import streamlit as st
 from google import genai
 from google.genai import types
@@ -11,7 +14,7 @@ st.caption(
 st.info(
     "**Avertissement** – Je suis une intelligence artificielle, je peux faire des erreurs. "
     "Je donne de l'information juridique générale et je vous oriente ; je ne remplace "
-    "ni la police, ni la justice, ni un avocat. **En cas de danger, appelez le 17 ou le 112.** "
+    "ni la police, ni la justice, ni un avocat. **En cas de danger, appelez les secours de votre pays.** "
     "N'indiquez ni nom, ni adresse, ni numéro de compte. Réponses fondées sur le droit du pays choisi (à vérifier auprès des sources officielles). "
     "Vous pouvez joindre un document, une photo, un message vocal ou une courte vidéo : "
     "masquez d'abord les informations personnelles (nom, adresse, IBAN, pièce d'identité) "
@@ -44,7 +47,7 @@ NOM_PAYS = pays.split(" ", 1)[1]
 if EN_MALI:
     st.markdown(
         "🚨 **Urgence ?** [📞 Police 101](tel:101) · [🚒 Pompiers 122](tel:122) · "
-        "[Garde Nationale 145](tel:145) · [📞 Ligne verte violences faites aux femmes 80 333 (à vérifier)](tel:80333)"
+        "[Garde nationale 145](tel:145) · [📞 Ligne verte violences faites aux femmes 80 333 (à vérifier)](tel:80333)"
     )
 elif EN_FRANCE:
     st.markdown(
@@ -84,11 +87,7 @@ TYPES_MIME = {
     "webm": "video/webm",
     "mpeg": "video/mpeg",
     "mpg": "video/mpg",
-TYPES_GENERES = [
-    "pdf", "png", "jpg", "jpeg", "webp", "txt",
-    "mp3", "wav", "m4a", "aac", "ogg", "flac",
-    "mp4", "mov", "webm", "mpeg", "mpg",
-]}
+}
 
 
 @st.cache_resource
@@ -142,6 +141,47 @@ if "fiche" not in st.session_state:
     st.session_state.fiche = None
 
 
+def nettoyer(texte):
+    """Retire la mise en forme Markdown."""
+    texte = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", texte)
+    texte = re.sub(r"[*_`#>]+", "", texte)
+    return texte.strip()
+
+
+def creer_word(titre, contenu):
+    """Fabrique un fichier Word (.docx) à partir d'un texte Markdown simple."""
+    from docx import Document
+
+    doc = Document()
+    doc.add_heading(titre, level=1)
+    for ligne in contenu.split("\n"):
+        brut = ligne.strip()
+        if not brut:
+            continue
+        if brut.startswith("#"):
+            doc.add_heading(nettoyer(brut), level=2)
+        elif brut.startswith(("- ", "* ", "• ")):
+            doc.add_paragraph(nettoyer(brut[2:]), style="List Bullet")
+        else:
+            doc.add_paragraph(nettoyer(brut))
+    doc.add_paragraph(
+        "Document généré par LexPen-AI : information générale, à vérifier avec un avocat."
+    )
+    tampon = io.BytesIO()
+    doc.save(tampon)
+    return tampon.getvalue()
+
+
+def creer_audio(texte, langue):
+    """Lit un texte à voix haute (mp3) avec gTTS."""
+    from gtts import gTTS
+
+    propre = re.sub(r"[^\w\s.,;:!?'’()%€/-]", " ", nettoyer(texte))[:3000]
+    tampon = io.BytesIO()
+    gTTS(text=propre, lang=langue).write_to_fp(tampon)
+    return tampon.getvalue()
+
+
 def generer_fiche():
     historique = "\n\n".join(
         ("Utilisateur : " if m["role"] == "user" else "LexPen-AI : ") + m["content"]
@@ -178,6 +218,59 @@ if st.session_state.fiche:
             st.session_state.fiche,
             file_name="fiche-signalement-lexpen-ai.txt",
         )
+        try:
+            st.download_button(
+                "⬇️ Télécharger la fiche (Word)",
+                creer_word("Fiche de signalement", st.session_state.fiche),
+                file_name="fiche-signalement-lexpen-ai.docx",
+                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            )
+        except Exception:
+            pass
+
+# Outils sur la dernière réponse : télécharger (Word / texte) et écouter
+if st.session_state.messages and st.session_state.messages[-1]["role"] == "assistant":
+    derniere = st.session_state.messages[-1]["content"]
+    nb = len(st.session_state.messages)
+    st.caption("Sur la dernière réponse :")
+    try:
+        st.download_button(
+            "⬇️ Télécharger la réponse (Word)",
+            creer_word("Réponse de LexPen-AI", derniere),
+            file_name="reponse-lexpen-ai.docx",
+            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            key=f"dl_docx_{nb}",
+        )
+    except Exception:
+        pass
+    st.download_button(
+        "⬇️ Télécharger la réponse (texte)",
+        nettoyer(derniere),
+        file_name="reponse-lexpen-ai.txt",
+        key=f"dl_txt_{nb}",
+    )
+    langue_audio = st.radio(
+        "Langue de la voix", ["Français", "English"], horizontal=True, key="langue_audio"
+    )
+    if st.button("🔊 Écouter la réponse", key=f"ecoute_{nb}"):
+        with st.spinner("Préparation de l'audio…"):
+            try:
+                st.session_state.audio = (
+                    nb,
+                    creer_audio(derniere, "fr" if langue_audio == "Français" else "en"),
+                )
+            except Exception:
+                st.session_state.audio = (nb, None)
+    audio = st.session_state.get("audio")
+    if audio and audio[0] == nb:
+        if audio[1]:
+            st.audio(audio[1], format="audio/mp3")
+            st.download_button(
+                "⬇️ Télécharger l'audio (mp3)", audio[1],
+                file_name="reponse-lexpen-ai.mp3", mime="audio/mpeg", key=f"dl_mp3_{nb}",
+            )
+        else:
+            st.warning("L'audio n'a pas pu être généré. Réessayez dans un instant.")
 
 saisie = st.chat_input(
     "Décrivez votre situation ou posez votre question…",
@@ -220,6 +313,7 @@ if saisie:
             affichage += "\n\n📎 " + ", ".join(noms)
 
         st.session_state.fiche = None
+        st.session_state.audio = None
 
         # L'historique ne garde que le texte (et le nom des fichiers) pour rester léger
         st.session_state.messages.append({"role": "user", "content": affichage})
@@ -263,9 +357,10 @@ if saisie:
             if reponse is None:
                 reponse = (
                     "Désolée, LexPen-AI est momentanément indisponible. "
-                    "En cas de danger, appelez le 17 ou le 112. "
+                    "En cas de danger, appelez immédiatement les secours de votre pays. "
                     "Réessayez dans quelques minutes."
                 )
                 st.markdown(reponse)
 
         st.session_state.messages.append({"role": "assistant", "content": reponse})
+        st.rerun()
