@@ -1,5 +1,3 @@
-import time
-
 import streamlit as st
 from google import genai
 from google.genai import types
@@ -14,7 +12,9 @@ st.info(
     "**Avertissement** – Je suis une intelligence artificielle, je peux faire des erreurs. "
     "Je donne de l'information juridique générale et je vous oriente ; je ne remplace "
     "ni la police, ni la justice, ni un avocat. **En cas de danger, appelez le 17 ou le 112.** "
-    "N'indiquez ni nom, ni adresse, ni numéro de compte. Réponses fondées sur le droit français."
+    "N'indiquez ni nom, ni adresse, ni numéro de compte. Réponses fondées sur le droit français. "
+    "Si vous joignez un document ou une photo (PDF, image, texte), masquez d'abord les "
+    "informations personnelles (nom, adresse, IBAN, pièce d'identité)."
 )
 with st.expander("À propos de LexPen-AI"):
     st.markdown(
@@ -27,123 +27,110 @@ with st.expander("À propos de LexPen-AI"):
         "LexPen-AI fournit une information générale et ne constitue pas une consultation juridique."
     )
 
+# Limites pour les fichiers joints
+TYPES_ACCEPTES = ["pdf", "png", "jpg", "jpeg", "webp", "txt"]
+TAILLE_MAX_MO = 5
+NB_MAX_FICHIERS = 3
+TYPES_MIME = {
+    "pdf": "application/pdf",
+    "png": "image/png",
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
+    "webp": "image/webp",
+    "txt": "text/plain",
+}
+
 
 @st.cache_resource
 def client_gemini():
-    # Un modèle qui ne répond pas est abandonné au bout de 40 secondes.
-    return genai.Client(
-        api_key=st.secrets["GEMINI_API_KEY"],
-        http_options=types.HttpOptions(timeout=40_000),
-    )
+    return genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
 
 
-MODELE = st.secrets.get("MODEL_NAME", "gemini-3.5-flash-lite")
-# Si un modèle est saturé, LexPen-AI passe au suivant, puis refait un tour.
-MODELES = list(dict.fromkeys(
-    [MODELE, "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.5-flash"]
-))
-ESSAIS = [(m, 1 if i else 0) for i, m in enumerate(MODELES)] + [(m, 4) for m in MODELES]
-DUREE_MAX = 90  # secondes, au-delà on ne lance plus de nouvel essai
-MAX_MESSAGES = 12  # nombre de messages récents envoyés à l'IA
+MODELE = st.secrets.get("MODEL_NAME", "gemini-3.8-flash")
+SECOURS = "gemini-3.5-flash-lite"
+MODELES = [MODELE] if MODELE == SECOURS else [MODELE, SECOURS]
 INSTRUCTIONS = st.secrets.get("SYSTEM_PROMPT", "Tu es LexPen-AI.")
-
-SUITE = (
-    "Ta réponse a été coupée par un incident technique. Reprends exactement là où elle "
-    "s'arrête, sans rien répéter, sans introduction et sans signaler la coupure."
-)
 
 if "messages" not in st.session_state:
     st.session_state.messages = []
-    st.session_state.occupe = False
 
+for message in st.session_state.messages:
+    with st.chat_message(message["role"]):
+        st.markdown(message["content"])
 
-def envoyer():
-    st.session_state.question = st.session_state.saisie
-    st.session_state.occupe = True
-
-
-def message(role, texte):
-    return types.Content(role=role, parts=[types.Part(text=texte)])
-
-for m in st.session_state.messages:
-    with st.chat_message(m["role"]):
-        st.markdown(m["content"])
-
-# La saisie est bloquée pendant la réponse : un nouvel envoi l'interromprait.
-st.chat_input(
+saisie = st.chat_input(
     "Décrivez votre situation ou posez votre question…",
-    key="saisie",
-    disabled=st.session_state.occupe,
-    on_submit=envoyer,
+    accept_file="multiple",
+    file_type=TYPES_ACCEPTES,
 )
-question = st.session_state.pop("question", None)
 
-if question:
-    st.session_state.messages.append({"role": "user", "content": question})
-    with st.chat_message("user"):
-        st.markdown(question)
+if saisie:
+    texte = (saisie.text or "").strip()
+    fichiers = list(saisie.files or [])
 
-    # On n'envoie à l'IA ni les messages d'erreur, ni les échanges trop anciens.
-    utiles = [m for m in st.session_state.messages if not m.get("erreur")][-MAX_MESSAGES:]
-    while utiles and utiles[0]["role"] != "user":
-        utiles.pop(0)
-    contenus = [
-        message("model" if m["role"] == "assistant" else "user", m["content"])
-        for m in utiles
-    ]
+    # Vérifications sur les fichiers joints
+    erreur_fichier = None
+    if len(fichiers) > NB_MAX_FICHIERS:
+        erreur_fichier = f"Vous pouvez joindre {NB_MAX_FICHIERS} fichiers au maximum par message."
+    elif any(f.size > TAILLE_MAX_MO * 1024 * 1024 for f in fichiers):
+        erreur_fichier = f"Chaque fichier doit faire {TAILLE_MAX_MO} Mo au maximum."
 
-    with st.chat_message("assistant"):
-        zone = st.empty()
-        texte, codes, complet = "", [], False
-        debut = time.monotonic()
-        try:
-            zone.markdown("_Je prépare ma réponse…_")
-            for modele, pause in ESSAIS:
-                if time.monotonic() - debut > DUREE_MAX:
-                    break
-                if pause:
-                    zone.markdown(texte + "\n\n_Un instant, je continue ma réponse…_")
-                    time.sleep(pause)
-                # Si une partie est déjà écrite, on demande la suite au lieu de recommencer.
-                demande = contenus
-                if texte:
-                    demande = contenus + [message("model", texte), message("user", SUITE)]
-                avant = texte
-                try:
-                    for morceau in client_gemini().models.generate_content_stream(
-                        model=modele,
-                        contents=demande,
-                        config=types.GenerateContentConfig(system_instruction=INSTRUCTIONS),
-                    ):
-                        if morceau.text:
-                            texte += morceau.text
-                            zone.markdown(texte + " ▌")
-                    if texte != avant:
-                        complet = True
-                        break
-                    codes.append("réponse vide")
-                except Exception as erreur:
-                    codes.append(str(getattr(erreur, "code", None) or type(erreur).__name__))
-                    # Visible uniquement par vous, dans « Manage app ».
-                    print(f"[LexPen-AI] {modele} : {type(erreur).__name__} : {erreur}", flush=True)
-                    # On repart de la dernière ligne entière, pour une reprise propre.
-                    nouveau = texte[len(avant):]
-                    texte = avant + nouveau[: nouveau.rfind("\n") + 1]
+    if erreur_fichier:
+        st.warning(erreur_fichier)
+    elif not texte and not fichiers:
+        pass
+    else:
+        if not texte:
+            texte = "Voici un document. Peux-tu l'analyser et m'orienter ?"
 
-            if not complet:
-                avis = (
-                    "LexPen-AI est momentanément indisponible. "
-                    "**En cas de danger, appelez le 17 ou le 112.** "
-                    f"Réessayez dans quelques minutes. (code : {', '.join(dict.fromkeys(codes))})"
-                )
-                if texte:
-                    texte += f"\n\n---\n\n**Réponse interrompue, donc incomplète.** {avis}"
-                else:
-                    texte = f"Désolée, {avis}"
-            zone.markdown(texte)
-            st.session_state.messages.append(
-                {"role": "assistant", "content": texte, "erreur": not complet}
+        noms = [f.name for f in fichiers]
+        affichage = texte
+        if noms:
+            affichage += "\n\n📎 " + ", ".join(noms)
+
+        # L'historique ne garde que le texte (et le nom des fichiers) pour rester léger
+        st.session_state.messages.append({"role": "user", "content": affichage})
+        with st.chat_message("user"):
+            st.markdown(affichage)
+
+        # Construction du contenu envoyé au modèle
+        contenus = []
+        for m in st.session_state.messages[:-1]:
+            role = "user" if m["role"] == "user" else "model"
+            contenus.append(
+                types.Content(role=role, parts=[types.Part.from_text(text=m["content"])])
             )
-        finally:
-            st.session_state.occupe = False
-    st.rerun()
+
+        parties = [types.Part.from_text(text=texte)]
+        for f in fichiers:
+            extension = f.name.rsplit(".", 1)[-1].lower()
+            mime = TYPES_MIME.get(extension, f.type or "application/octet-stream")
+            parties.append(types.Part.from_bytes(data=f.getvalue(), mime_type=mime))
+        contenus.append(types.Content(role="user", parts=parties))
+
+        def flux(modele):
+            for morceau in client_gemini().models.generate_content_stream(
+                model=modele,
+                contents=contenus,
+                config=types.GenerateContentConfig(system_instruction=INSTRUCTIONS),
+            ):
+                if morceau.text:
+                    yield morceau.text
+
+        with st.chat_message("assistant"):
+            reponse = None
+            for modele in MODELES:
+                try:
+                    reponse = st.write_stream(flux(modele))
+                    break
+                except Exception:
+                    continue
+            if reponse is None:
+                reponse = (
+                    "Désolée, LexPen-AI est momentanément indisponible. "
+                    "En cas de danger, appelez le 17 ou le 112. "
+                    "Réessayez dans quelques minutes."
+                )
+                st.markdown(reponse)
+
+        st.session_state.messages.append({"role": "assistant", "content": reponse})
